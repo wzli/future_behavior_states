@@ -58,7 +58,7 @@ impl Context {
     // handle enemy
     #[instrument(skip(self), ret)]
     pub async fn handle_enemy(&self) -> bool {
-        self.is_enemy_near().await & self.move_to_enemy().await & self.attack_enemy().await
+        self.is_enemy_near().await && self.move_to_enemy().await && self.attack_enemy().await
     }
 
     #[instrument(skip(self), ret)]
@@ -88,9 +88,9 @@ impl Context {
     #[instrument(skip(self), ret)]
     pub async fn chill_on_grass(&self) -> bool {
         self.standing_on_grass().await
-            & self.sit_down().await
-            & self.delay().await
-            & self.stand_up().await
+            && self.sit_down().await
+            && self.delay().await
+            && self.stand_up().await
     }
 
     #[instrument(skip(self), ret)]
@@ -121,7 +121,7 @@ impl Context {
         if !self.sat_down.get() {
             return false;
         }
-        self.sat_down.set(true);
+        self.sat_down.set(false);
         true
     }
 }

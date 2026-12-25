@@ -57,6 +57,7 @@ async  fn  example_state() -> State {
             // internal behavior, transitions to SUCCESS when task returns true
             success().when(|| task()),
     )
+    .into()
 }
 ```
 States:

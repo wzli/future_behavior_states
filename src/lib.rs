@@ -13,18 +13,18 @@ pub use state::*;
 #[macro_export]
 macro_rules! join {
     ($head:expr) => { $head };
-    ($head:expr, $($tail:expr),+ $(,)?) => { future::zip($head, join!($($tail),+)) };
+    ($head:expr, $($tail:expr),+ $(,)?) => { $crate::future::zip($head, $crate::join!($($tail),+)) };
 }
 
 #[macro_export]
 macro_rules! select {
     ($head:expr) => { $head };
-    ($head:expr, $($tail:expr),+ $(,)?) => { future::or($head, select!($($tail),+)) };
+    ($head:expr, $($tail:expr),+ $(,)?) => { $crate::future::or($head, $crate::select!($($tail),+)) };
 }
 
 #[macro_export]
 macro_rules! on_exit {
-    ($($t:tt)*) => { let _on_exit = $crate::OnExit(Some(|| { $($t)* })); };
+    ($($t:tt)*) => { let _on_exit = $crate::OnExit::new(|| { $($t)* }); };
 }
 
 // Future trait extensions
@@ -48,6 +48,12 @@ pub trait FutureEx: Future + Sized {
 impl<F: Future> FutureEx for F {}
 
 pub struct OnExit<F: FnOnce()>(Option<F>);
+
+impl<F: FnOnce()> OnExit<F> {
+    pub fn new(f: F) -> Self {
+        Self(Some(f))
+    }
+}
 
 impl<F: FnOnce()> Drop for OnExit<F> {
     fn drop(&mut self) {
