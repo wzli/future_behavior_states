@@ -2,19 +2,26 @@ use crate::*;
 
 #[macro_export]
 macro_rules! parallel_any {
-    ($($args:expr),+ $(,)?) => { recursive_try_zip!(true, $($args),+).map(|x|x.is_ok()).not() };
+    ($($args:expr),+ $(,)?) => {
+        $crate::FutureEx::not($crate::FutureEx::map(
+            $crate::recursive_try_zip!(true, $($args),+),
+            |x| x.is_ok(),
+        ))
+    };
 }
 
 #[macro_export]
 macro_rules! parallel_all {
-    ($($args:expr),+ $(,)?) => { recursive_try_zip!(false, $($args),+).map(|x|x.is_ok()) };
+    ($($args:expr),+ $(,)?) => {
+        $crate::FutureEx::map($crate::recursive_try_zip!(false, $($args),+), |x| x.is_ok())
+    };
 }
 
 #[macro_export]
 macro_rules! recursive_try_zip {
     ($inv:expr, $head:expr $(,)?) => { async {($head.await ^ $inv).then_some(()).ok_or(()) } };
     ($inv:expr, $head:expr, $($tail:expr),+  $(,)?) => {
-        future::try_zip(recursive_try_zip!($inv, $head), recursive_try_zip!($inv, $($tail),+))
+        $crate::future::try_zip($crate::recursive_try_zip!($inv, $head), $crate::recursive_try_zip!($inv, $($tail),+))
     };
 }
 
@@ -22,10 +29,21 @@ macro_rules! recursive_try_zip {
 macro_rules! reactive_sequence {
     ($x:expr $(,)?) => { $x };
     ($x:expr, $($rest:expr),+ $(,)?) => {
-        async { $x.await && future::or(
-                repeat_until(usize::MAX, Some(false), || $x).not(),
-                reactive_sequence!($($rest),+),
-        ).await }
+        async {
+            $x.await
+                && $crate::future::or(
+                    async {
+                        loop {
+                            $crate::future::yield_now().await;
+                            if !$x.await {
+                                break false;
+                            }
+                        }
+                    },
+                    $crate::reactive_sequence!($($rest),+),
+                )
+                .await
+        }
     };
 }
 
@@ -33,10 +51,21 @@ macro_rules! reactive_sequence {
 macro_rules! reactive_selector {
     ($x:expr $(,)?) => { $x };
     ($x:expr, $($rest:expr),+ $(,)?) => {
-        async { $x.await || future::or(
-                repeat_until(usize::MAX, Some(true), || $x),
-                reactive_selector!($($rest),+),
-        ).await }
+        async {
+            $x.await
+                || $crate::future::or(
+                    async {
+                        loop {
+                            $crate::future::yield_now().await;
+                            if $x.await {
+                                break true;
+                            }
+                        }
+                    },
+                    $crate::reactive_selector!($($rest),+),
+                )
+                .await
+        }
     };
 }
 
@@ -105,6 +134,109 @@ mod tests {
         assert!(block_on(root(false, true)));
         assert!(block_on(root(true, false)));
         assert!(block_on(root(true, true)));
+    }
+
+    #[test]
+    fn reactive_sequence_polls_rest_after_single_guard_eval() {
+        async fn tick(calls: &Cell<usize>, result: bool) -> bool {
+            calls.set(calls.get() + 1);
+            result
+        }
+
+        let a_calls = Cell::new(0);
+        let b_calls = Cell::new(0);
+        assert!(block_on(reactive_sequence!(
+            tick(&a_calls, true),
+            tick(&b_calls, true),
+        )));
+        assert_eq!(a_calls.get(), 1);
+        assert_eq!(b_calls.get(), 1);
+
+        let guard_once = Cell::new(true);
+        let b_polled = Cell::new(false);
+        let res = block_on(reactive_sequence!(
+            async {
+                let v = guard_once.get();
+                guard_once.set(false);
+                v
+            },
+            async {
+                b_polled.set(true);
+                true
+            },
+        ));
+        assert!(res);
+        assert!(b_polled.get());
+    }
+
+    #[test]
+    fn reactive_selector_polls_rest_after_single_guard_eval() {
+        async fn tick(calls: &Cell<usize>, result: bool) -> bool {
+            calls.set(calls.get() + 1);
+            result
+        }
+
+        let a_calls = Cell::new(0);
+        let b_calls = Cell::new(0);
+        assert!(block_on(reactive_selector!(
+            tick(&a_calls, false),
+            tick(&b_calls, true),
+        )));
+        assert_eq!(a_calls.get(), 1);
+        assert_eq!(b_calls.get(), 1);
+
+        let guard_once = Cell::new(false);
+        let b_polled = Cell::new(false);
+        let res = block_on(reactive_selector!(
+            async {
+                let v = guard_once.get();
+                guard_once.set(true);
+                v
+            },
+            async {
+                b_polled.set(true);
+                false
+            },
+        ));
+        assert!(!res);
+        assert!(b_polled.get());
+    }
+
+    #[test]
+    fn reactive_macros_abort_when_guard_flips() {
+        let seq_guard = Cell::new(true);
+        let seq_done = Cell::new(false);
+        let seq_res = block_on(reactive_sequence!(
+            async {
+                let v = seq_guard.get();
+                seq_guard.set(false);
+                v
+            },
+            async {
+                future::yield_now().await;
+                seq_done.set(true);
+                true
+            },
+        ));
+        assert!(!seq_res);
+        assert!(!seq_done.get());
+
+        let sel_guard = Cell::new(false);
+        let sel_done = Cell::new(false);
+        let sel_res = block_on(reactive_selector!(
+            async {
+                let v = sel_guard.get();
+                sel_guard.set(true);
+                v
+            },
+            async {
+                future::yield_now().await;
+                sel_done.set(true);
+                false
+            },
+        ));
+        assert!(sel_res);
+        assert!(!sel_done.get());
     }
 
     #[test]
